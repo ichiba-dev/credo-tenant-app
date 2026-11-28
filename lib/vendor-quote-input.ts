@@ -1,4 +1,20 @@
 export type QuoteLine = { description: string; quantity: number; unit: string; unit_price_ex_tax: number; line_amount_ex_tax: number; tax_rate: number };
+export type QuoteLineDraft = { description: string; quantity: string; unit: string; unitPrice: string; taxRate: string };
+
+export function parseQuoteLineDrafts(drafts: QuoteLineDraft[]): QuoteLine[] | null {
+  const entered = drafts.filter(line => !(
+    !line.description.trim() && !line.unitPrice.trim() &&
+    line.quantity === '1' && line.unit === '式' && line.taxRate === '0.1'
+  ));
+  if (entered.some(line => !line.description.trim() || !line.unitPrice.trim())) return null;
+  return parseQuoteLines(entered.map(line => {
+    const quantity = Number(line.quantity);
+    const price = Number(line.unitPrice);
+    return { description: line.description, quantity, unit: line.unit,
+      unit_price_ex_tax: price, line_amount_ex_tax: Math.round(quantity * price), tax_rate: Number(line.taxRate) };
+  }));
+}
+
 export function parseQuoteLines(value: unknown): QuoteLine[] | null {
   if (!Array.isArray(value) || value.length < 1 || value.length > 100) return null;
   const lines: QuoteLine[] = [];

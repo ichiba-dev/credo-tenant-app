@@ -4,7 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import { useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { VendorDispatchHistory } from "./types";
-import { parseQuoteLines, quoteTotal } from '@/lib/vendor-quote-input';
+import { parseQuoteLineDrafts, quoteTotal } from '@/lib/vendor-quote-input';
 
 const MAX_BYTES = 15 * 1024 * 1024;
 type Line = { description:string; quantity:string; unit:string; unitPrice:string; taxRate:string };
@@ -61,13 +61,8 @@ function SingleVendorQuoteUploadForm({ repairId, dispatchId, vendorName, token, 
     if (file.size < 1 || file.size > MAX_BYTES || file.type !== "application/pdf" || !/\.pdf$/i.test(file.name)) {
       setNotice("PDFは15 MiB以下で選択してください。");return;
     }
-    const quoteLines = lines.map((line) => {
-      const quantity = Number(line.quantity);
-      const price = Number(line.unitPrice);
-      return {description:line.description.trim(),quantity,unit:line.unit.trim(),
-        unit_price_ex_tax:price,line_amount_ex_tax:Math.round(quantity*price),tax_rate:Number(line.taxRate)};
-    });
-    if (!parseQuoteLines(quoteLines)) {
+    const quoteLines = parseQuoteLineDrafts(lines);
+    if (!quoteLines) {
       setNotice("見積明細を入力してください。");return;
     }
     setBusy(true);setNotice("");
@@ -132,6 +127,9 @@ function SingleVendorQuoteUploadForm({ repairId, dispatchId, vendorName, token, 
         onChange={(e) => setLines((all) => all.map((item,i) => i===index?{...item,taxRate:e.target.value}:item))}>
         <option value="0.1">10%</option><option value="0.08">8%</option><option value="0">非課税</option>
       </select>
+      <button type="button" aria-label={`明細${index+1}を削除`} disabled={busy || lines.length === 1}
+        onClick={() => setLines((all) => all.length > 1 ? all.filter((_,i) => i !== index) : all)}
+        className="text-sm text-red-700 underline disabled:opacity-50">削除</button>
     </div>)}
     <button type="button" className="mt-2 text-sm underline" disabled={busy || lines.length>=100}
       onClick={() => setLines((all) => [...all,blankLine()])}>明細を追加</button>
@@ -142,8 +140,7 @@ function SingleVendorQuoteUploadForm({ repairId, dispatchId, vendorName, token, 
       <label>有効期限 <input type="date" value={validUntil} onChange={(e)=>setValidUntil(e.target.value)} /></label>
     </div>
     <p className="mt-3 text-sm font-bold">見積金額（税込・税率ごとに切捨て）：{(() => {
-      const parsed = parseQuoteLines(lines.map(line => ({ description:line.description,quantity:Number(line.quantity),unit:line.unit,
-        unit_price_ex_tax:Number(line.unitPrice),line_amount_ex_tax:Math.round(Number(line.quantity)*Number(line.unitPrice)),tax_rate:Number(line.taxRate) })));
+      const parsed = parseQuoteLineDrafts(lines);
       return parsed ? `¥${new Intl.NumberFormat('ja-JP').format(quoteTotal(parsed)! )}` : '明細入力後に計算';
     })()}</p>
     {token && <label className="mt-3 block text-sm">備考（任意）<textarea value={notes} maxLength={2000} disabled={busy} onChange={event=>setNotes(event.target.value)} className="mt-1 block w-full rounded border p-2" /></label>}
