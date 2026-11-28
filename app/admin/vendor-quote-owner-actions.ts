@@ -15,9 +15,6 @@ export async function publishVendorQuoteToOwner(input:{repairId:number;quoteId:s
     const db=createServerSupabaseClient();
     const report=await db.from('owner_reports').select('id,organization_id,repair_request_id').eq('organization_id',staff.organizationId).eq('repair_request_id',input.repairId).order('created_at',{ascending:false}).limit(1).maybeSingle();
     if(report.error||!report.data||report.data.organization_id!==staff.organizationId||report.data.repair_request_id!==input.repairId)return fail();
-    const previous=await db.from('owner_report_estimate_files').select('id').eq('organization_id',staff.organizationId).eq('owner_report_id',report.data.id).eq('source_vendor_quote_id',input.quoteId).is('deleted_at',null).maybeSingle();
-    if(previous.error)return fail();
-    if(previous.data)return {ok:true as const,message:'この見積は転用済みです。既存の公開金額・PDFを保持しました。'};
     const download=await db.storage.from('vendor-quotes').download(file.storage_path);
     if(download.error||!download.data)return fail();
     const bytes=new Uint8Array(await download.data.arrayBuffer());
@@ -30,6 +27,10 @@ export async function publishVendorQuoteToOwner(input:{repairId:number;quoteId:s
       p_amount:input.ownerAmount,p_file:id,p_path:path,p_name:file.original_filename,p_size:bytes.length,p_confirm:true,
     });
     // A transport failure may hide a committed transaction. Retain the copy for retry/reconciliation.
+    if(saved.error?.message?.includes('OWNER_DISCLOSURE_CONFLICT')) {
+      await storage.remove([path]);
+      return {ok:false as const,message:'既存の公開条件と異なるため、転用できません。'};
+    }
     if(saved.error||!saved.data)return fail();
     if(saved.data!==id)await storage.remove([path]);
     revalidatePath('/admin');revalidatePath('/owner');return {ok:true as const,message:'明示確認したPDFと公開金額をオーナー報告へ登録しました。'};

@@ -121,24 +121,35 @@ end $$;
 
 -- Explicit staff-approved disclosure, separate from vendor cost data. Safe retries use a unique source reference.
 alter table public.owner_report_estimate_files add column source_vendor_quote_id uuid;
+alter table public.owner_report_estimate_files add column source_vendor_quote_file_id uuid;
+alter table public.owner_report_estimate_files add column source_vendor_quote_sha256 bytea;
+alter table public.owner_report_estimate_files add column source_vendor_quote_public_amount bigint;
 alter table public.owner_report_estimate_files add constraint owner_estimate_vendor_quote_fk foreign key(organization_id,source_vendor_quote_id) references public.vendor_quote_versions(organization_id,id);
-create unique index owner_estimate_vendor_quote_once on public.owner_report_estimate_files(organization_id,owner_report_id,source_vendor_quote_id) where source_vendor_quote_id is not null;
+create unique index owner_estimate_vendor_quote_once on public.owner_report_estimate_files(organization_id,owner_report_id,source_vendor_quote_id) where source_vendor_quote_id is not null and deleted_at is null;
 create function public.publish_vendor_quote_to_owner(p_org uuid,p_repair bigint,p_report uuid,p_quote uuid,p_actor uuid,p_amount numeric,p_file uuid,p_path text,p_name text,p_size bigint,p_confirm boolean)
 returns uuid language plpgsql security definer set search_path='' as $$
-declare existing_id uuid;
+declare existing_file public.owner_report_estimate_files%rowtype; source_file public.vendor_quote_files%rowtype; report_amount bigint;
 begin
   if p_confirm is distinct from true or p_amount is null or p_amount<0 or p_amount<>trunc(p_amount)
     or not exists(select 1 from public.organization_members where organization_id=p_org and auth_user_id=p_actor and is_active and role in ('admin','manager','staff')) then raise exception 'OWNER_DISCLOSURE_DENIED'; end if;
-  perform 1 from public.owner_reports where id=p_report and organization_id=p_org and repair_request_id=p_repair for update;
+  select estimated_amount into report_amount from public.owner_reports where id=p_report and organization_id=p_org and repair_request_id=p_repair for update;
   if not found or not exists(select 1 from public.vendor_quote_versions q join public.repair_vendor_dispatches d on d.id=q.dispatch_id and d.organization_id=q.organization_id where q.id=p_quote and q.organization_id=p_org and d.repair_request_id=p_repair)
-    or not exists(select 1 from public.vendor_quote_files where organization_id=p_org and quote_version_id=p_quote and original_filename=p_name and file_size=p_size)
     or p_path is distinct from p_org::text||'/'||p_repair::text||'/'||p_report::text||'/'||p_file::text||'.pdf' then raise exception 'OWNER_DISCLOSURE_DENIED'; end if;
-  select id into existing_id from public.owner_report_estimate_files where organization_id=p_org and owner_report_id=p_report and source_vendor_quote_id=p_quote and deleted_at is null;
-  if found then return existing_id; end if;
+  select * into source_file from public.vendor_quote_files where organization_id=p_org and quote_version_id=p_quote and original_filename=p_name and file_size=p_size;
+  select * into existing_file from public.owner_report_estimate_files where organization_id=p_org and owner_report_id=p_report and source_vendor_quote_id=p_quote and deleted_at is null;
+  if found then
+    if existing_file.source_vendor_quote_file_id is distinct from source_file.id or existing_file.source_vendor_quote_sha256 is distinct from source_file.content_sha256
+      or existing_file.source_vendor_quote_public_amount is distinct from p_amount or report_amount is distinct from p_amount
+      or existing_file.original_filename is distinct from p_name or existing_file.file_size is distinct from p_size or existing_file.mime_type is distinct from 'application/pdf' then
+      raise exception 'OWNER_DISCLOSURE_CONFLICT';
+    end if;
+    return existing_file.id;
+  end if;
+  if source_file.id is null then raise exception 'OWNER_DISCLOSURE_DENIED'; end if;
   if (select count(*) from public.owner_report_estimate_files where organization_id=p_org and owner_report_id=p_report and deleted_at is null)>=10
     or not exists(select 1 from storage.objects where bucket_id='owner-estimates' and name=p_path and metadata->>'mimetype'='application/pdf' and metadata->>'size'=p_size::text) then raise exception 'OWNER_DISCLOSURE_FILE_INVALID'; end if;
-  insert into public.owner_report_estimate_files(id,organization_id,repair_request_id,owner_report_id,storage_path,original_filename,mime_type,file_size,sort_order,uploaded_by,source_vendor_quote_id)
-    values(p_file,p_org,p_repair,p_report,p_path,p_name,'application/pdf',p_size,coalesce((select max(sort_order)+1 from public.owner_report_estimate_files where owner_report_id=p_report and organization_id=p_org),1),p_actor,p_quote);
+  insert into public.owner_report_estimate_files(id,organization_id,repair_request_id,owner_report_id,storage_path,original_filename,mime_type,file_size,sort_order,uploaded_by,source_vendor_quote_id,source_vendor_quote_file_id,source_vendor_quote_sha256,source_vendor_quote_public_amount)
+    values(p_file,p_org,p_repair,p_report,p_path,p_name,'application/pdf',p_size,coalesce((select max(sort_order)+1 from public.owner_report_estimate_files where owner_report_id=p_report and organization_id=p_org),1),p_actor,p_quote,source_file.id,source_file.content_sha256,p_amount);
   update public.owner_reports set estimated_amount=p_amount where id=p_report and organization_id=p_org;
   return p_file;
 end $$;
